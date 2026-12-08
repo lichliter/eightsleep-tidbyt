@@ -89,9 +89,14 @@ export function framePixels(state) {
     text(56, 2, '°F', label);
     const str = level(left.targetStep == null && right.targetStep != null ? right : left);
     text(1 + Math.floor((33 - textWidth(str, 3)) / 2), 12, str, color, 3);
-    const sameCurrent = degrees(left.currentTempF) === degrees(right.currentTempF);
+    const sameCurrent = degrees(left.currentTempF) === degrees(right.currentTempF)
+      || (left.currentTempF != null && right.currentTempF != null
+        && Math.abs(left.currentTempF - right.currentTempF) < 1);
     if (sameCurrent) {
-      reading(35, 63, 13, 'AT', left.currentTempF, white);
+      const current = left.currentTempF != null && right.currentTempF != null
+        ? (left.currentTempF + right.currentTempF) / 2
+        : left.currentTempF ?? right.currentTempF;
+      reading(35, 63, 13, 'AT', current, white);
     } else {
       reading(35, 63, 11, 'L', left.currentTempF, colors[left.mode]);
       reading(35, 63, 18, 'R', right.currentTempF, colors[right.mode]);

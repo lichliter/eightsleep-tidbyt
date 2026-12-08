@@ -317,6 +317,16 @@ test('resolver distinguishes equal, conflicting, missing and inactive targets', 
   for (const changed of [{ currentTempF: 80 }, { targetTempF: null }, { targetStep: null }]) {
     assert.equal(resolveDisplayState({ left: base, right: { ...base, ...changed } }).layout, 'unified');
   }
+  // Single-raw-unit jitter with the same rendered step and rounded °F stays unified.
+  const coolA = normalizeSide({}, 'left', { currentState: 'smart', currentLevel: -25, currentDeviceLevel: -25 });
+  const coolB = normalizeSide({}, 'right', { currentState: 'smart', currentLevel: -26, currentDeviceLevel: -26 });
+  assert.equal(resolveDisplayState({ left: coolA, right: coolB }).layout, 'unified');
+  // Opposing signs around zero split even when rounded °F and step 0 match.
+  const warmZero = normalizeSide({}, 'left', { currentState: 'smart', currentLevel: 1, currentDeviceLevel: 1 });
+  const coolZero = normalizeSide({}, 'right', { currentState: 'smart', currentLevel: -1, currentDeviceLevel: -1 });
+  const holdZero = normalizeSide({}, 'right', { currentState: 'smart', currentLevel: 0, currentDeviceLevel: 0 });
+  assert.equal(resolveDisplayState({ left: warmZero, right: coolZero }).layout, 'split');
+  assert.equal(resolveDisplayState({ left: warmZero, right: holdZero }).layout, 'split');
   const unknown = { ...base, targetTempF: null, targetStep: null };
   assert.equal(resolveDisplayState({ left: unknown, right: unknown }).layout, 'split');
 });
@@ -366,6 +376,26 @@ test('two mixed status badges retain a two-column gap before °F for every mode 
       }
     }
   }
+});
+
+test('unified frame absorbs sub-degree sensor jitter into AT while showing >= 1°F differences as L/R', () => {
+  const steady = resolveDisplayState({
+    left: normalizeSide({}, 'left', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 25 }),
+    right: normalizeSide({}, 'right', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 25 }),
+  });
+  const jittered = resolveDisplayState({
+    left: normalizeSide({}, 'left', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 24 }),
+    right: normalizeSide({}, 'right', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 25 }),
+  });
+  assert.deepEqual(framePixels(jittered), framePixels(steady));
+  const distinct = resolveDisplayState({
+    left: { ...steady.left, currentTempF: 85 },
+    right: { ...steady.right, currentTempF: 84 },
+  });
+  assert.ok(!framePixels(distinct).equals(framePixels(resolveDisplayState({
+    left: { ...steady.left, currentTempF: 85 },
+    right: { ...steady.right, currentTempF: 85 },
+  }))));
 });
 
 test('a missing requested level shows the same question mark regardless of the current level', () => {
@@ -442,7 +472,8 @@ test('Tidbyt serializes concurrent calls, deduplicates rendered pixels and stand
   const state = mockState('unified-cool');
   const hiddenChange = { ...state, left: { ...state.left, presence: false } };
   const standby = { power: 'standby' };
-  await Promise.all([state, hiddenChange, standby, standby, state].map(s => push(s)));
+  const results = await Promise.all([state, hiddenChange, standby, standby, state].map(s => push(s)));
+  assert.deepEqual(results, [true, false, true, false, true]);
   assert.deepEqual(calls.map(c => c.init.method), ['POST','DELETE','POST']);
   assert.equal(calls[1].url, 'https://api.tidbyt.com/v0/devices/bedroom/installations/eightsleep');
   const { init, url } = calls[0];
@@ -572,6 +603,34 @@ test('watch omits presence and sleep stage and ignores changes only to those fie
   assert.equal(publishes, 1);
   assert.equal(logged.length, 1);
   assert.doesNotMatch(logged[0], /presence|stage|heatingDuration/);
+});
+
+test('watch skips logging when frame deduplication suppresses a sub-degree push', async () => {
+  const steady = resolveDisplayState({
+    left: normalizeSide({}, 'left', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 25 }),
+    right: normalizeSide({}, 'right', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 25 }),
+  });
+  const jitter = resolveDisplayState({
+    left: normalizeSide({}, 'left', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 24 }),
+    right: normalizeSide({}, 'right', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 25 }),
+  });
+  const cooled = resolveDisplayState({
+    left: normalizeSide({}, 'left', { currentState: 'smart', currentLevel: -25, currentDeviceLevel: -25 }),
+    right: normalizeSide({}, 'right', { currentState: 'smart', currentLevel: -26, currentDeviceLevel: -26 }),
+  });
+  const states = [steady, jitter, steady, cooled, { power: 'standby' }];
+  const sent = [];
+  const logged = [];
+  const abort = new AbortController();
+  const publish = tidbytClient({ ...tidbyt, deduplicateFrames: true, fetchImpl: async (_url, init) => {
+    sent.push(init.method);
+    return new Response(null, { status: 200 });
+  } });
+  await runWatch({ signal: abort.signal, pollMs: 1000, readState: () => states.shift(), publish,
+    sleep: () => { if (!states.length) abort.abort(); },
+    logger: { log(_time, line) { logged.push(line); } } });
+  assert.deepEqual(sent, ['POST', 'POST', 'DELETE']);
+  assert.equal(logged.length, 3);
 });
 
 test('abort interrupts an in-flight source read and polling sleep', async () => {

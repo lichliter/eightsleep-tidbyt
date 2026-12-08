@@ -19,10 +19,10 @@ export async function runWatch({
         'targetRawLevel', 'targetStep', 'currentTempF', 'targetTempF']);
       if (key !== previous) {
         publishing = true;
-        await publish?.(state, { signal });
+        const sent = await publish?.(state, { signal });
         publishing = false;
         previous = key;
-        logger.log(clock.format(new Date()), key);
+        if (sent !== false) logger.log(clock.format(new Date()), key);
       }
       if (lastError) logger.log(clock.format(new Date()), 'Poll recovered');
       lastError = undefined;

@@ -7,9 +7,9 @@ export function resolveDisplayState({ left, right }) {
   const haveSteps = left.targetStep != null && right.targetStep != null;
   const sameDegrees = haveDegrees && Math.round(left.targetTempF) === Math.round(right.targetTempF);
   const sameSteps = haveSteps && left.targetStep === right.targetStep;
-  const differentLevels = left.targetRawLevel != null && right.targetRawLevel != null
-    && left.targetRawLevel !== right.targetRawLevel;
-  const unified = left.active && right.active && !differentLevels && (haveDegrees || haveSteps)
+  const differentSign = left.targetRawLevel != null && right.targetRawLevel != null
+    && Math.sign(left.targetRawLevel) !== Math.sign(right.targetRawLevel);
+  const unified = left.active && right.active && !differentSign && (haveDegrees || haveSteps)
     && (!haveDegrees || sameDegrees) && (!haveSteps || sameSteps);
   return { power: 'on', layout: unified ? 'unified' : 'split', left, right };
 }

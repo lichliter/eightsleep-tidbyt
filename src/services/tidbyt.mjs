@@ -19,7 +19,7 @@ export function tidbytClient({
     signal?.throwIfAborted();
     const standby = state.power === 'standby';
     const pixels = standby ? null : framePixels(state);
-    if (deduplicateFrames && (standby ? previous === null : previous?.equals(pixels))) return;
+    if (deduplicateFrames && (standby ? previous === null : previous?.equals(pixels))) return false;
     const operation = standby ? 'delete' : 'push';
     const url = standby ? device + '/installations/' + installationId : device + '/push';
     const body = standby ? undefined : JSON.stringify({
@@ -43,6 +43,7 @@ export function tidbytClient({
       throw new Error('Tidbyt ' + operation + ' returned HTTP ' + res.status);
     }
     if (deduplicateFrames) previous = pixels;
+    return true;
   }
 
   return (state, options) => {
