@@ -1,0 +1,33 @@
+[Unit]
+Description=Eight Sleep Pod temperature display for Tidbyt and Tronbyt
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=eightsleep-tidbyt
+WorkingDirectory=/opt/eightsleep-tidbyt
+ExecStart=/usr/bin/env node --env-file=.env eightsleep-tidbyt.mjs start
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictRealtime=yes
+LimitCORE=0
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

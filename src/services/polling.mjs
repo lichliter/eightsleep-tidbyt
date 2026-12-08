@@ -1,0 +1,41 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
+export async function runWatch({
+  readState, publish, signal, pollMs, logger = console,
+  timezone = 'UTC', sleep = delay, now = () => performance.now(),
+}) {
+  const clock = new Intl.DateTimeFormat('en-GB', { timeZone: timezone,
+    dateStyle: 'short', timeStyle: 'long', hour12: false });
+  let previous;
+  let lastError;
+  while (!signal.aborted) {
+    const started = now();
+    let publishing = false;
+    try {
+      const state = await readState({ signal });
+      if (signal.aborted) break;
+      // Only publish/log changes to the fields used by the display.
+      const key = JSON.stringify(state, ['power', 'layout', 'left', 'right', 'active', 'mode',
+        'targetRawLevel', 'targetStep', 'currentTempF', 'targetTempF']);
+      if (key !== previous) {
+        publishing = true;
+        await publish?.(state, { signal });
+        publishing = false;
+        previous = key;
+        logger.log(clock.format(new Date()), key);
+      }
+      if (lastError) logger.log(clock.format(new Date()), 'Poll recovered');
+      lastError = undefined;
+    } catch (error) {
+      if (signal.aborted) break;
+      if (publishing) previous = undefined;
+      if (error.message !== lastError) logger.error(clock.format(new Date()), error.message);
+      lastError = error.message;
+    }
+    try {
+      await sleep(Math.max(0, pollMs - (now() - started)), undefined, { signal });
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
+  }
+}

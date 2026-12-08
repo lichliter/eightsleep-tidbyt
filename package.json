@@ -1,0 +1,21 @@
+{
+  "name": "eightsleep-tidbyt",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.9"
+  },
+  "scripts": {
+    "test": "node --test tests/eightsleep-tidbyt.test.mjs",
+    "probe": "node --env-file-if-exists=.env eightsleep-tidbyt.mjs probe",
+    "preview": "node --env-file-if-exists=.env eightsleep-tidbyt.mjs preview",
+    "preview-mock": "node --env-file-if-exists=.env eightsleep-tidbyt.mjs preview-mock",
+    "push": "node --env-file-if-exists=.env eightsleep-tidbyt.mjs push",
+    "watch": "node --env-file-if-exists=.env eightsleep-tidbyt.mjs watch",
+    "start": "node --env-file-if-exists=.env eightsleep-tidbyt.mjs start"
+  },
+  "dependencies": {
+    "sharp": "0.35.6"
+  }
+}
