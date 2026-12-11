@@ -656,3 +656,27 @@ test('preview-mock entrypoint works offline outside the repo and rejects unknown
   await assert.rejects(run('preview-mock', '../output'), /Choose a mock scenario/);
   await assert.rejects(run('probe'), /EIGHTSLEEP_EMAIL/);
 });
+
+test('physical activity prevents shared-account standby until both zones are off', () => {
+  const options = { shared: true, requirePower: true };
+  const account = { currentState: 'off' };
+  const right = normalizeSide({ rightActive: false }, 'right', account, options);
+  for (const fields of [{ nowHeating: true }, { heatingDuration: 60 }]) {
+    const left = normalizeSide({ left: fields }, 'left', account, options);
+    assert.equal(resolveDisplayState({ left, right }).power, 'on');
+  }
+  const left = normalizeSide({ leftActive: false }, 'left', account, options);
+  assert.equal(resolveDisplayState({ left, right }).power, 'standby');
+});
+
+test('physical target degrees determine shared zone mode and step before account level', () => {
+  const side = normalizeSide({ leftTargetTempF: 64 }, 'left', heat, { shared: true });
+  assert.deepEqual([side.targetTempF, side.targetRawLevel, side.targetStep, side.mode], [64, -77, -8, 'cooling']);
+});
+
+test('a requested currentLevel is never a measurement even with an explicit targetLevel', () => {
+  const account = { currentState: 'smart', currentLevel: 25, targetLevel: 25 };
+  const side = normalizeSide({ leftHeatingLevel: -40 }, 'left', account);
+  assert.deepEqual([side.rawLevel, side.currentTempF, side.targetStep], [-40, 72, 3]);
+  assert.equal(normalizeSide({}, 'left', account).currentTempF, null);
+});

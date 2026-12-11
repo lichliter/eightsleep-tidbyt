@@ -106,9 +106,10 @@ export function normalizeSide(device, side, response, { requirePower = false, sh
   const temp = data.temperature && typeof data.temperature === 'object' ? { ...data, ...data.temperature } : data;
   // A shared user has one temperature response. Prefer the two physical sensors in that case.
   const deviceLevel = level(fields.heatingLevel, fields.currentDeviceLevel, fields.kelvin?.level);
-  const userLevel = level(temp.currentDeviceLevel, temp.heatingLevel, temp.targetLevel != null ? temp.currentLevel : null);
+  const userLevel = level(temp.currentDeviceLevel, temp.heatingLevel);
   const rawLevel = shared ? level(deviceLevel, userLevel) : level(userLevel, deviceLevel);
-  const deviceTarget = level(fields.targetHeatingLevel, fields.targetLevel, fields.kelvin?.currentTargetLevel);
+  const deviceTarget = level(fields.targetHeatingLevel, fields.targetLevel, fields.kelvin?.currentTargetLevel)
+    ?? (shared ? fahrenheitToLevel(explicitDegrees([fields], true)) : null);
   const userTarget = level(temp.targetLevel, temp.currentLevel);
   const targetRawLevel = shared ? level(deviceTarget, userTarget) : level(userTarget, deviceTarget);
   function temperature(target, physicalLevel, raw) {
@@ -129,10 +130,11 @@ export function normalizeSide(device, side, response, { requirePower = false, sh
   const devicePower = flag(fields.active) ?? flag(fields.isOn) ?? flag(fields.kelvin?.active);
   const userPower = onStates.includes(type) || compound ? true : offStates.includes(type) ? false
     : flag(temp.active) ?? flag(temp.isOn);
-  let active = shared ? devicePower ?? userPower : userPower ?? devicePower;
+  // A shared account can be off while one physical zone is still running.
+  const running = flag(fields.nowHeating) === true || number(fields.heatingDuration) > 0;
+  let active = shared ? devicePower ?? (running ? true : userPower) : userPower ?? devicePower;
   if (active === null) {
-    const running = flag(fields.nowHeating);
-    if (running === true || heatingDuration > 0) active = true;
+    if (running || heatingDuration > 0) active = true;
     else if (heatingDuration === 0 || !requirePower) active = false;
   }
   if (active === null) throw new Error('Eight Sleep did not report power for the ' + side + ' side');
