@@ -9,6 +9,7 @@
   "scripts": {
     "test": "node --test tests/eightsleep-tidbyt.test.mjs",
     "probe": "node --env-file-if-exists=.env eightsleep-tidbyt.mjs probe",
+    "room-check": "node --env-file-if-exists=.env eightsleep-tidbyt.mjs room-check",
     "preview": "node --env-file-if-exists=.env eightsleep-tidbyt.mjs preview",
     "preview-mock": "node --env-file-if-exists=.env eightsleep-tidbyt.mjs preview-mock",
     "push": "node --env-file-if-exists=.env eightsleep-tidbyt.mjs push",

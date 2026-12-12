@@ -1,4 +1,4 @@
-export function resolveDisplayState({ left, right }) {
+export function resolveDisplayState({ left, right, roomTempF = null }) {
   if (typeof left?.active !== 'boolean' || typeof right?.active !== 'boolean') {
     throw new Error('Missing Pod side power');
   }
@@ -11,5 +11,5 @@ export function resolveDisplayState({ left, right }) {
     && Math.sign(left.targetRawLevel) !== Math.sign(right.targetRawLevel);
   const unified = left.active && right.active && !differentSign && (haveDegrees || haveSteps)
     && (!haveDegrees || sameDegrees) && (!haveSteps || sameSteps);
-  return { power: 'on', layout: unified ? 'unified' : 'split', left, right };
+  return { power: 'on', layout: unified ? 'unified' : 'split', left, right, roomTempF };
 }

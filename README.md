@@ -1,6 +1,6 @@
 # eightsleep-tidbyt
 
-Show a stock Eight Sleep Pod’s two thermal zones on a 64×32 Tidbyt or Tronbyt. When both zones turn off, the daemon removes its installation so the bedroom clock returns to its normal rotation.
+Show the requested Eight Sleep level and, when available, bedroom air temperature on a 64×32 Tidbyt or Tronbyt. When both zones turn off, the daemon removes its installation so the bedroom clock returns to its normal rotation.
 
 ## Get started
 
@@ -18,17 +18,40 @@ Set `EIGHTSLEEP_EMAIL` and `EIGHTSLEEP_PASSWORD` in `.env`. Quote values contain
 | Command | Behavior |
 | --- | --- |
 | `npm run probe` | Print the sanitized account, device and per-side temperature responses, including the temperature HTTP status for each side. |
+| `npm run room-check` | Wait for one authenticated room update, print the temperature and exit. Only `ROOM_TOKEN` is required. |
 | `npm run preview -- [file.webp]` | Save a lossless 64×32 WebP. The default path is `frame.webp`. Standby prints a message, leaves any existing file in place and exits successfully. |
-| `npm run preview-mock -- <scenario>` | Save a 640×320 nearest-neighbor PNG under `previews/`. Works offline. Choose `unified-cool`, `unified-heat`, `split-diff` or `split-one-off`. |
+| `npm run preview-mock -- <scenario>` | Save a 640×320 nearest-neighbor PNG under `previews/`. Works offline. Choose `unified-cool`, `unified-heat`, `split-diff`, `split-one-off`, `unified-max` or `no-room`. |
 | `npm run push` | Publish once, or delete the installation when both sides are off. |
 | `npm run watch` | Poll and log changes locally. |
 | `npm start` | Poll and publish visible changes in order. |
 
 ## Reading the display
 
-The large signed number is the requested Eight Sleep level, from −10 to +10. AT is the current temperature and SET is the target, both in whole °F. A question mark means the Pod omitted a reading. With an active Pod, amber means a positive thermal setting, cyan means a negative setting and mint means zero. The color stays the same when the bed reaches its target. If the Pod omits the target level, the display uses the difference between the reported temperatures when both are available.
+The large signed number and the gauge below it show the requested Eight Sleep level, from −10 to +10. The center tick marks zero. Cool settings fill left in blue and warm settings fill right in amber. The display stays steady as the bed warms or cools.
 
-With matching targets, the sides share a frame. Different current temperatures appear on separate L and R rows, and sides with different inferred modes get separate status badges. Different targets, an unknown target, or one inactive side produce separate panels. Inactive panels show a dim OFF.
+Matching targets share one number. With different or unknown targets, each setting appears on its physical side. **OFF** marks an inactive side. A question mark with no gauge means the requested level is unknown.
+
+The header shows **EIGHT** on the left and the bedroom air temperature in whole °F on the right. Without fresh room data, the upper-right corner stays blank. The settings and gauges keep their positions. A missing room reading never triggers standby.
+
+## Bedroom temperature
+
+The default works with just your Eight Sleep login. Set `EIGHTSLEEP_TIMEZONE` to your bedroom’s IANA timezone. While the Pod is active, the bridge looks for recent timestamped `tempRoomC` readings in the signed-in user's session [as used by pyEight](https://github.com/lukas-clarke/eight_sleep/blob/af66cb6c0e45401ced02f067c004ddd02bdd8332/custom_components/eight_sleep/pyEight/user.py#L674-L678). The Pod may have no session during preheating. The bridge never substitutes a nightly average or mattress reading for room air.
+
+This uses an extra read of the user's `/trends` endpoint, normally once every five minutes while needed. The response can include other sleep data. The bridge keeps only the room sample and its time in memory and excludes the response from probes and logs. Set `EIGHTSLEEP_ROOM=false` to skip these requests. Both sources expire after 20 minutes by default (`ROOM_MAX_AGE_MS=1200000`).
+
+### Optional HomePod mini via Apple TV and Tailscale
+
+Apple Home reads the [HomePod mini temperature sensor](https://support.apple.com/en-ie/guide/homepod/apd8085c1032/homepod). A home automation can send that reading to the bridge over Tailscale. Try one scheduled run to verify that the active hub can reach the address.
+
+1. Verify the bedroom sensor in Apple Home. Connect the bridge host and [Apple TV to the same tailnet](https://tailscale.com/docs/install/appletv). In **Home Settings → Home Hubs & Bridges**, [select the Apple TV as the preferred hub](https://support.apple.com/en-az/102557). A different hub taking over may lose the route.
+2. Generate a dedicated token with `openssl rand -hex 32`. Put it in the ignored `.env` as `ROOM_TOKEN`. Keep the Eight Sleep and Tidbyt credentials out of Home. Run `npm run room-check` to listen on `127.0.0.1:8787` without logging into either service. Skip this command if the configured daemon is already running.
+3. Check `tailscale serve status` for existing routes. With HTTPS certificates enabled, run `tailscale serve --bg --https=8443 http://127.0.0.1:8787` on an unused port. For a tailnet without certificates, use `tailscale serve --bg --http=8787 http://127.0.0.1:8787` and send only over the [encrypted Tailscale connection](https://tailscale.com/docs/how-to/set-up-https-certificates). Append `/room` to the [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) URL and keep it private. Never use a public address or Funnel.
+4. In Apple Home, create a time-based automation a few minutes ahead and choose [Convert to Shortcut](https://support.apple.com/en-ca/guide/shortcuts/apd2a290f633/ios). Add **Get the state of Home**, select the bedroom HomePod’s temperature sensor and read **Current Temperature**. Skip the request if the reading is missing.
+5. Add [Get Contents of URL](https://support.apple.com/en-euro/guide/shortcuts/apd58d46713f/ios) with your private Serve URL, method **POST**, and the header `Authorization: Bearer <ROOM_TOKEN>`. Set the request body to **JSON**. Add a single **Number** field using the sensor variable. Match the field to its units, for example `{"temperatureF":68}` or `{"temperatureC":20}`. Send each sample immediately. Freshness starts at receipt.
+6. Let the automation fire on the hub. Check that `room-check` reports the expected °F value and exits. A manual run on an iPhone only tests the phone’s route. If the hub cannot deliver, use the same actions in a personal Shortcut on an iPhone or Mac connected to Tailscale.
+7. Run `npm run watch` for a dry run or `npm start` to publish. With `ROOM_TOKEN` configured, both commands start the receiver and log `First room sensor update received` when the next valid sample arrives. Leave the token blank to disable the listener.
+
+Schedule updates more often than the expiry interval for continuous coverage. A single bedtime trigger covers only the start of the night. Fresh updates take priority on the next poll. After expiry or restart, Eight Sleep supplies the fallback when available. One-shot `preview` and `push` use the Pod source alone because the HomePod sample lives inside the running watch or daemon process.
 
 ## Cloud data and privacy
 

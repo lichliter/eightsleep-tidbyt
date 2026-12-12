@@ -15,8 +15,8 @@ export async function runWatch({
       const state = await readState({ signal });
       if (signal.aborted) break;
       // Only publish/log changes to the fields used by the display.
-      const key = JSON.stringify(state, ['power', 'layout', 'left', 'right', 'active', 'mode',
-        'targetRawLevel', 'targetStep', 'currentTempF', 'targetTempF']);
+      const key = JSON.stringify(state, ['power', 'layout', 'roomTempF', 'left', 'right', 'active',
+        'targetRawLevel', 'targetStep']);
       if (key !== previous) {
         publishing = true;
         const sent = await publish?.(state, { signal });

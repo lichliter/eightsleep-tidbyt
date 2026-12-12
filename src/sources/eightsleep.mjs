@@ -1,5 +1,6 @@
 import { cancelBody, readBoundedJson, requestSignal } from '../http.mjs';
 import { sanitizeProbe } from './probe.mjs';
+import { freshRoom, latestRoom } from './room.mjs';
 import { normalizeSide } from './temperature.mjs';
 
 const AUTH = 'https://auth-api.8slp.net/v1/tokens';
@@ -28,11 +29,12 @@ function segment(id) {
 
 export function createEightSleepClient({
   email, password, clientId = CLIENT_ID, clientSecret = CLIENT_SECRET,
-  timeoutMs = 10000, fetchImpl = fetch, now = Date.now,
+  timeoutMs = 10000, fetchImpl = fetch, now = Date.now, timezone = 'UTC',
 }) {
   if (!email || !password) throw new Error('Set EIGHTSLEEP_EMAIL and EIGHTSLEEP_PASSWORD in .env');
   let cached;
   let refreshing;
+  let roomCache;
 
   async function request(url, init, operation, signal) {
     const deadline = requestSignal(timeoutMs, signal);
@@ -63,7 +65,8 @@ export function createEightSleepClient({
     if (typeof body.access_token !== 'string' || !body.access_token ||
         !Number.isFinite(lifetime) || lifetime <= 0) throw new Error('Invalid Eight Sleep token response');
     signal.throwIfAborted();
-    return { token: body.access_token, refreshAt: now() + lifetime - Math.min(120000, lifetime / 10) };
+    return { token: body.access_token, userId: body.userId,
+      refreshAt: now() + lifetime - Math.min(120000, lifetime / 10) };
   }
 
   async function session(signal) {
@@ -147,7 +150,35 @@ export function createEightSleepClient({
       temperatures[side] = byUser.get(id)?.temperature ?? null;
       statuses[side] = byUser.get(id)?.status ?? null;
     }
-    return { me, payload, device, ids, unassigned, temperatures, statuses };
+    return { me, userId: cached?.userId ?? profile.userId ?? profile.id, deviceId,
+      payload, device, ids, unassigned, temperatures, statuses };
+  }
+
+  async function readRoom({ userId, deviceId, ids }, maxAgeMs, signal) {
+    // Session trends include unrelated personal data. Query only the signed-in
+    // sleeper and retain just the newest room sample, never the response.
+    if (!userId || !Object.values(ids).includes(userId)) return null;
+    const time = now();
+    const previous = roomCache?.userId === userId && roomCache.deviceId === deviceId ? roomCache : null;
+    if (previous && time >= previous.checkedAt && time - previous.checkedAt < Math.min(300000, maxAgeMs)) {
+      return freshRoom(previous.sample, time, maxAgeMs);
+    }
+    // Sleep days can span midnight or carry tomorrow's wake-up date.
+    const day = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone }).format(time);
+    const date = delta => new Date(Date.parse(day) + delta * 86400000).toISOString().slice(0, 10);
+    const params = new URLSearchParams({ tz: timezone, from: date(-1), to: date(1),
+      'include-main': 'false', 'include-all-sessions': 'true', 'model-version': 'v2' });
+    let sample = previous?.sample;
+    try {
+      const trends = await get(CLIENT + '/users/' + segment(userId) + '/trends?' + params, 'room', signal);
+      sample = latestRoom(trends, now());
+    } catch {
+      // A missing session, a rejected request or bad room data cannot turn off
+      // either side. A previous sample still expires at its original timestamp.
+    }
+    if (signal?.aborted) throw new Error('Eight Sleep request aborted');
+    roomCache = { userId, deviceId, checkedAt: time, sample };
+    return freshRoom(sample, now(), maxAgeMs);
   }
 
   return {
@@ -156,15 +187,20 @@ export function createEightSleepClient({
       return { profile: sanitizeProbe(me), device: sanitizeProbe(payload),
         temperatures: sanitizeProbe(temperatures), temperatureHttpStatus: statuses };
     },
-    async readState(options) {
-      const { device, ids, unassigned, temperatures } = await snapshot(options);
+    async readState({ signal, roomMaxAgeMs } = {}) {
+      const data = await snapshot({ signal });
+      const { device, ids, unassigned, temperatures } = data;
       const shared = ids.left != null && ids.left === ids.right;
       // With no assignments, require power evidence from the device itself.
       // An empty or unrecognized device payload must never remove the installation.
       const deviceOnly = ids.left == null && ids.right == null;
-      return Object.fromEntries(SIDES.map(side => [
+      const state = Object.fromEntries(SIDES.map(side => [
         side, normalizeSide(device, side, temperatures[side], { requirePower: deviceOnly || ids[side] != null || !unassigned[side], shared }),
       ]));
+      if (roomMaxAgeMs && (state.left.active || state.right.active)) {
+        state.roomTempF = await readRoom(data, roomMaxAgeMs, signal);
+      }
+      return state;
     },
   };
 }

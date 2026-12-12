@@ -65,9 +65,24 @@ export function loadConfig(env = process.env) {
   } catch {
     throw new Error('EIGHTSLEEP_TIMEZONE must be an IANA timezone');
   }
+  const roomToken = env.ROOM_TOKEN;
+  if (roomToken && !/^[A-Za-z0-9_-]{32,128}$/.test(roomToken)) {
+    throw new Error('ROOM_TOKEN must be 32–128 letters, digits, underscores or hyphens');
+  }
+  const roomPort = env.ROOM_PORT || '8787';
+  if (!/^\d+$/.test(roomPort) || Number(roomPort) < 1024 || Number(roomPort) > 65535) {
+    throw new Error('ROOM_PORT must be an integer from 1024 to 65535');
+  }
+  if (!['true', 'false'].includes(env.EIGHTSLEEP_ROOM ?? 'true')) {
+    throw new Error('EIGHTSLEEP_ROOM must be true or false');
+  }
   return {
     pollMs: parseMillisEnv('POLL_MS', env.POLL_MS, 60000),
     timezone,
+    room: {
+      token: roomToken, port: Number(roomPort), usePod: env.EIGHTSLEEP_ROOM !== 'false',
+      maxAgeMs: parseMillisEnv('ROOM_MAX_AGE_MS', env.ROOM_MAX_AGE_MS, 20 * 60 * 1000),
+    },
     source: {
       email: env.EIGHTSLEEP_EMAIL, password: env.EIGHTSLEEP_PASSWORD,
       clientId: env.EIGHTSLEEP_CLIENT_ID || undefined,

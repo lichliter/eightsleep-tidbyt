@@ -1,8 +1,22 @@
 import { mkdir, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
 import { loadConfig } from './src/config.mjs';
 import { mockState } from './src/display/mocks.mjs';
 import { renderFrame, renderPreviewPng } from './src/display/frame.mjs';
 import { createDisplayController } from './src/services/display-controller.mjs';
+import { listenForRoom } from './src/sources/room-receiver.mjs';
+
+async function checkRoom(room, signal) {
+  const receiver = await listenForRoom(room);
+  try {
+    console.log('Waiting for a room update on 127.0.0.1:' + receiver.port + '/room');
+    if (signal.aborted) return;
+    await Promise.race([receiver.firstUpdate, once(signal, 'abort')]);
+    if (!signal.aborted) console.log('Room sensor reported ' + receiver.temperatureF() + '°F');
+  } finally {
+    receiver.close();
+  }
+}
 
 async function main([command, ...args]) {
   if (command === 'preview-mock') {
@@ -14,17 +28,19 @@ async function main([command, ...args]) {
     console.log(output);
     return;
   }
-  if (!['probe', 'preview', 'push', 'watch', 'start'].includes(command) ||
+  if (!['probe', 'preview', 'push', 'watch', 'start', 'room-check'].includes(command) ||
       args.length > (command === 'preview' ? 1 : 0)) {
-    throw new Error('Usage: probe | preview [frame.webp] | preview-mock <scenario> | push | watch | start');
+    throw new Error('Usage: probe | preview [frame.webp] | preview-mock <scenario> | push | watch | start | room-check');
   }
-  const controller = createDisplayController(loadConfig());
+  const config = loadConfig();
   const abort = new AbortController();
   const stop = () => abort.abort();
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   try {
     const options = { signal: abort.signal };
+    if (command === 'room-check') return await checkRoom(config.room, abort.signal);
+    const controller = createDisplayController(config);
     switch (command) {
       case 'probe':
         console.log(JSON.stringify(await controller.probe(options), null, 2));

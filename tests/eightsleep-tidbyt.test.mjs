@@ -15,12 +15,17 @@ import { createDisplayController } from '../src/services/display-controller.mjs'
 import { runWatch } from '../src/services/polling.mjs';
 import { tidbytClient } from '../src/services/tidbyt.mjs';
 import { createEightSleepClient } from '../src/sources/eightsleep.mjs';
+import { listenForRoom } from '../src/sources/room-receiver.mjs';
 import { fahrenheitToLevel, levelToF, levelToStep, normalizeSide } from '../src/sources/temperature.mjs';
 
 const AUTH = 'https://auth-api.8slp.net/v1/tokens';
 const ME = 'https://client-api.8slp.net/v1/users/me';
 const DEVICE = 'https://client-api.8slp.net/v1/devices/pod-1';
 const TEMP = 'https://app-api.8slp.net/v1/users/';
+const TRENDS = 'https://client-api.8slp.net/v1/users/alice-id/trends?tz=America%2FLos_Angeles'
+  + '&from=2026-01-30&to=2026-02-01&include-main=false&include-all-sessions=true&model-version=v2';
+const midnight = Date.parse('2026-02-01T07:58:00Z'); // Still Jan 31 in Los Angeles.
+const roomOptions = { roomMaxAgeMs: 20 * 60000 };
 const profile = { user: { userId: 'alice-id', devices: ['old-pod'], currentDevice: { id: 'pod-1', side: 'left' } } };
 const device = { result: { leftUserId: 'alice-id', rightUserId: 'bob-id', leftPresence: false } };
 const cool = { currentState: { type: 'smart', stage: 'bedtime' }, currentLevel: -77, currentDeviceLevel: -63 };
@@ -134,6 +139,77 @@ test('profile device lists, solo side and direct/nested response envelopes', asy
   }
 });
 
+function trendsFixture(...readings) {
+  return { days: [{ sessions: [{ timeseries: {
+    heartRate: [['private', 123]], tempBedC: [['2026-02-01T07:58:00Z', 33]], tempRoomC: readings,
+  } }] }, { sleepQualityScore: { tempRoomC: { average: 26 } } }] };
+}
+
+test('room fallback uses only fresh signed-in user samples, respects local dates, and caches no session details', async () => {
+  let time = midnight;
+  const { client, calls } = cloud({ [TRENDS]: trendsFixture(
+    ['2026-01-31T23:55:00-08:00', '20.5'], ['2026-02-01T07:40:00Z', 18],
+    ['2026-02-01T07:56:00Z', 'None'], ['2026-02-01T07:56:00Z', false],
+    ['2026-02-01T07:57:00Z', 99], ['2026-02-01T09:00:00Z', 22],
+  ) }, { timezone: 'America/Los_Angeles', now: () => time });
+  const state = await client.readState(roomOptions);
+  assert.equal(state.roomTempF, 69);
+  assert.equal(calls.at(-1).url, TRENDS);
+  assert.equal(calls.at(-1).init.headers.Authorization, 'Bearer token-1');
+  assert.equal(calls.at(-1).init.method, undefined);
+  assert.doesNotMatch(JSON.stringify([state, await client.probe()]), /heartRate|private|tempRoomC|sessions/);
+  time += 60000;
+  assert.equal((await client.readState(roomOptions)).roomTempF, 69);
+  assert.equal(calls.filter(c => c.url.includes('/trends')).length, 1);
+  time += 16 * 60000;
+  assert.equal((await client.readState(roomOptions)).roomTempF, null);
+});
+
+test('unusable room data leaves Pod readings intact, and standby and unknown power never request trends', async () => {
+  const options = { timezone: 'America/Los_Angeles', now: () => midnight };
+  for (const result of [trendsFixture(), trendsFixture(['2026-01-31T07:55:00Z', 22]),
+    { days: [{}] }, { days: 123 }, new Response('private', { status: 403 }),
+    new Response('private', { headers: { 'content-length': 2 ** 21 } }),
+    new Response('private'), () => { throw new Error('private'); }]) {
+    const { client } = cloud({ [TRENDS]: result }, options);
+    const state = resolveDisplayState(await client.readState(roomOptions));
+    assert.equal(state.power, 'on');
+    assert.equal(state.roomTempF, null);
+    assert.deepEqual([state.left.targetStep, state.right.targetStep], [-8, 10]);
+  }
+  const off = { currentState: 'off' };
+  for (const right of [off, {}]) {
+    const { client, calls } = cloud({ [TEMP + 'alice-id/temperature']: off,
+      [TEMP + 'bob-id/temperature']: right }, options);
+    if (right === off) assert.deepEqual(resolveDisplayState(await client.readState(roomOptions)), { power: 'standby' });
+    else await assert.rejects(client.readState(roomOptions), /power/);
+    assert.ok(!calls.some(c => c.url.includes('/trends')));
+  }
+});
+
+test('room queries can use the signed-in token identity but never guess a partner from side assignments', async () => {
+  for (const userId of ['alice-id', 'unassigned', undefined]) {
+    const { client, calls } = cloud({
+      [AUTH]: { userId, access_token: 'private', expires_in: 60 },
+      [ME]: { currentDevice: { id: 'pod-1' } },
+      [TRENDS]: trendsFixture(['2026-02-01T07:58:00Z', 20]),
+    }, { timezone: 'America/Los_Angeles', now: () => midnight });
+    const state = await client.readState(roomOptions);
+    assert.equal(state.roomTempF, userId === 'alice-id' ? 68 : null);
+    assert.deepEqual(calls.map(c => c.url).filter(url => url.includes('/trends')), userId === 'alice-id' ? [TRENDS] : []);
+  }
+});
+
+test('cancelling a room fallback cancels the poll without exposing transport details', async () => {
+  const abort = new AbortController();
+  const { client } = cloud({ [TRENDS]: ({ signal }) => {
+    abort.abort(new Error('private'));
+    signal.throwIfAborted();
+  } }, { timezone: 'America/Los_Angeles', now: () => midnight });
+  await assert.rejects(client.readState({ ...roomOptions, signal: abort.signal }),
+    { message: 'Eight Sleep request aborted' });
+});
+
 test('a shared account reads temperature once and preserves each physical zone', async () => {
   const { client, calls } = cloud({ [DEVICE]: { result: { leftUserId: 'alice-id', rightUserId: 'alice-id',
     leftHeatingLevel: -40, rightHeatingLevel: 60, leftTargetHeatingLevel: -77, rightTargetHeatingLevel: 100 } } });
@@ -144,7 +220,7 @@ test('a shared account reads temperature once and preserves each physical zone',
   assert.equal(calls.filter(c => c.url.includes('/temperature')).length, 1);
 });
 
-test('solo Pod preserves both physical readings, one shared request and one warm badge at +3', async () => {
+test('solo Pod preserves both physical readings, one shared request and one warm +3', async () => {
   const kelvin = { level: 25, currentTargetLevel: 25, active: true, currentActivity: 'schedule' };
   const physical = {
     leftUserId: 'solo-fixture', rightUserId: 'solo-fixture',
@@ -168,8 +244,9 @@ test('solo Pod preserves both physical readings, one shared request and one warm
   ]);
   assert.equal(calls.filter(c => c.url.includes('/temperature')).length, 1);
   const pixels = framePixels(state);
-  assert.deepEqual(pixel(pixels, 10, 15), Buffer.from([255, 161, 77]));
-  for (let x = 22; x < 56; x++) assert.deepEqual(pixel(pixels, x, 1), bg);
+  assert.deepEqual(pixel(pixels, 24, 16), Buffer.from([255, 166, 106])); // Plus
+  assert.deepEqual(pixel(pixels, 36, 16), Buffer.from([255, 166, 106])); // Middle of 3
+  assert.deepEqual(pixel(pixels, 38, 28), Buffer.from([255, 166, 106])); // Third warm tick
   const probe = await client.probe();
   assert.deepEqual(probe.device.device.leftKelvin, physical.leftKelvin);
   assert.deepEqual(probe.device.device.rightKelvin, physical.rightKelvin);
@@ -331,31 +408,41 @@ test('resolver distinguishes equal, conflicting, missing and inactive targets', 
   assert.equal(resolveDisplayState({ left: unknown, right: unknown }).layout, 'split');
 });
 
-const bg = Buffer.from([6,10,16]);
+const bg = Buffer.from([0,0,0]);
 function pixel(buffer, x, y, width = 64) {
   const i = (y * width + x) * 3;
   return buffer.subarray(i, i + 3);
 }
-test('every signed step fits in split and full-width panels, including maximal °F and OFF', () => {
+test('all signed settings and gauges fit with and without room air, including ±10, 122° and OFF', () => {
   const base = mockState('unified-heat').left;
   const off = mockState('split-one-off').right;
+  const track = Buffer.from([44, 53, 65]);
+  const marker = Buffer.from([140, 151, 160]);
   for (let step = -10; step <= 10; step++) {
-    const side = { ...base, targetStep: step, targetTempF: 110, currentTempF: 110, mode: 'neutral' };
-    const diff = { ...side, targetTempF: 55, currentTempF: 55, mode: 'cooling' };
-    for (const [left, right] of [[side, side], [side, { ...side, mode: 'heating', currentTempF: 55 }],
-      [side, diff], [diff, side], [side, off], [off, side]]) {
-      const state = resolveDisplayState({ left, right });
-      const pixels = framePixels(state);
-      for (let x = 0; x < 64; x++) {
-        assert.deepEqual(pixel(pixels, x, 0), bg);
-        assert.deepEqual(pixel(pixels, x, 31), bg);
-      }
-      for (let y = 1; y < 31; y++) {
-        assert.deepEqual(pixel(pixels, 0, y), bg);
-        assert.deepEqual(pixel(pixels, 63, y), bg);
-        if (state.layout === 'split') {
-          assert.deepEqual(pixel(pixels, 31, y), Buffer.from([36,49,65]));
-          for (const x of [29,30,32,33]) assert.deepEqual(pixel(pixels, x, y), bg);
+    const side = { ...base, targetStep: step, targetRawLevel: step * 10, targetTempF: 110 };
+    const ink = Buffer.from(step > 0 ? [255,166,106] : step < 0 ? [112,201,244] : [175,228,206]);
+    const other = { ...side, targetStep: -step, targetRawLevel: -step * 10, targetTempF: 55 };
+    for (const roomTempF of [null, 122]) {
+      for (const [left, right] of [[side, side], [side, other], [other, side], [side, off], [off, side]]) {
+        const state = resolveDisplayState({ left, right, roomTempF });
+        const pixels = framePixels(state);
+        const split = state.layout === 'split';
+        const center = split ? (left === side ? 15 : 49) : 32;
+        const y = 27;
+        for (let n = -10; n <= 10; n++) {
+          const lit = Math.sign(step) === Math.sign(n) && Math.abs(n) <= Math.abs(step);
+          assert.deepEqual(pixel(pixels, center + n * (split ? 1 : 2), y), n === 0 ? marker : lit ? ink : track);
+        }
+        for (let x = 0; x < 64; x++) {
+          assert.deepEqual(pixel(pixels, x, 0), bg);
+          assert.deepEqual(pixel(pixels, x, 31), bg);
+        }
+        for (let row = 1; row < 31; row++) {
+          assert.deepEqual(pixel(pixels, 0, row), bg);
+          assert.deepEqual(pixel(pixels, 63, row), bg);
+          if (split && row >= 8) {
+            for (let x = 29; x <= 34; x++) assert.deepEqual(pixel(pixels, x, row), bg);
+          }
         }
       }
     }
@@ -363,39 +450,46 @@ test('every signed step fits in split and full-width panels, including maximal �
   assert.throws(() => framePixels({ power: 'standby' }), /standby/);
 });
 
-test('two mixed status badges retain a two-column gap before °F for every mode pair', () => {
-  const base = mockState('unified-heat').left;
-  for (const left of ['heating', 'cooling', 'neutral']) {
-    for (const right of ['heating', 'cooling', 'neutral']) {
-      if (left === right) continue;
-      const pixels = framePixels(resolveDisplayState({ left: { ...base, mode: left }, right: { ...base, mode: right } }));
-      assert.ok(!pixel(pixels, 28, 1).equals(bg)); // Second badge background
-      assert.ok(!pixel(pixels, 57, 2).equals(bg)); // Degree glyph
-      for (let y = 1; y < 8; y++) {
-        for (const x of [54, 55]) assert.deepEqual(pixel(pixels, x, y), bg);
+test('the lit center of every shared setting is within one pixel of the display center', () => {
+  for (let targetStep = -10; targetStep <= 10; targetStep++) {
+    const side = { active: true, targetStep, targetRawLevel: targetStep * 10 };
+    const pixels = framePixels(resolveDisplayState({ left: side, right: side }));
+    let count = 0;
+    let sumX = 0;
+    for (let y = 8; y <= 24; y++) {
+      for (let x = 0; x < 64; x++) {
+        if (pixel(pixels, x, y).equals(bg)) continue;
+        sumX += x;
+        count++;
       }
+    }
+    assert.ok(Math.abs(sumX / count - 31.5) <= 1, 'level ' + targetStep);
+  }
+});
+
+test('current levels, bed temperatures and inferred modes cannot change a requested setting', () => {
+  for (const scenario of ['unified-cool', 'split-diff', 'no-room']) {
+    const state = mockState(scenario);
+    for (const currentTempF of [55, 84.1, 110, null]) {
+      const left = { ...state.left, currentTempF, mode: 'neutral', step: 3, rawLevel: 30 };
+      const right = { ...state.right, currentTempF: 60, mode: 'heating', step: -8, rawLevel: -80 };
+      const changed = resolveDisplayState({ left, right, roomTempF: state.roomTempF });
+      assert.deepEqual(framePixels(changed), framePixels(state));
     }
   }
 });
 
-test('unified frame absorbs sub-degree sensor jitter into AT while showing >= 1°F differences as L/R', () => {
-  const steady = resolveDisplayState({
-    left: normalizeSide({}, 'left', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 25 }),
-    right: normalizeSide({}, 'right', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 25 }),
-  });
-  const jittered = resolveDisplayState({
-    left: normalizeSide({}, 'left', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 24 }),
-    right: normalizeSide({}, 'right', { currentState: 'smart', currentLevel: 25, currentDeviceLevel: 25 }),
-  });
-  assert.deepEqual(framePixels(jittered), framePixels(steady));
-  const distinct = resolveDisplayState({
-    left: { ...steady.left, currentTempF: 85 },
-    right: { ...steady.right, currentTempF: 84 },
-  });
-  assert.ok(!framePixels(distinct).equals(framePixels(resolveDisplayState({
-    left: { ...steady.left, currentTempF: 85 },
-    right: { ...steady.right, currentTempF: 85 },
-  }))));
+test('two independent settings keep their own signs and gauge positions on either side', () => {
+  const state = mockState('split-diff');
+  const swapped = resolveDisplayState({ left: state.right, right: state.left, roomTempF: state.roomTempF });
+  const original = framePixels(state);
+  const reversed = framePixels(swapped);
+  for (let y = 8; y < 31; y++) {
+    for (let x = 1; x <= 28; x++) {
+      assert.deepEqual(pixel(original, x, y), pixel(reversed, x + 34, y));
+      assert.deepEqual(pixel(original, x + 34, y), pixel(reversed, x, y));
+    }
+  }
 });
 
 test('a missing requested level shows the same question mark regardless of the current level', () => {
@@ -405,21 +499,47 @@ test('a missing requested level shows the same question mark regardless of the c
   assert.deepEqual(framePixels({ ...state, left: { ...left, step: -4 } }), expected);
 });
 
-test('the split display contains the complete 110° readout and the inactive OFF glyphs', () => {
+test('split signage, degree symbol and OFF remain complete and unknown levels have no gauge', () => {
   function mask(buffer, x, y, w, h) {
     return Array.from({ length: h }, (_, dy) => Array.from({ length: w }, (_, dx) =>
       pixel(buffer, x + dx, y + dy).equals(bg) ? '.' : '#').join(''));
   }
   const pixels = framePixels(mockState('split-diff'));
-  assert.deepEqual(mask(pixels, 47, 26, 15, 5), [
-    '.#...#..###..#.', '##..##..#.#.#.#', '.#...#..#.#..#.', '.#...#..#.#....', '###.###.###....',
-  ]);
-  const off = framePixels(mockState('split-one-off'));
-  assert.deepEqual(mask(off, 37, 12, 22, 1), ['######..######..######']);
+  assert.deepEqual(mask(pixels, 1, 13, 7, 4), ['.......','.......','#######','#######']);
+  assert.deepEqual(mask(pixels, 35, 13, 7, 4), ['..###..','..###..','#######','#######']);
+  assert.deepEqual(mask(pixels, 59, 1, 3, 3), ['.#.','#.#','.#.']);
+  const single = mockState('split-one-off');
+  assert.deepEqual(mask(framePixels(single), 41, 14, 17, 1), ['.###..#####.#####']);
+  const unknown = framePixels({ ...single, left: { ...single.left, targetRawLevel: null, targetStep: null } });
+  assert.deepEqual(mask(unknown, 5, 27, 21, 1), ['.'.repeat(21)]);
+});
+
+test('EIGHT stays at the top left, room air changes only the top right, and stale air leaves it blank', () => {
+  const reference = framePixels(mockState('unified-cool'));
+  for (const scenario of ['unified-cool', 'unified-heat', 'split-diff', 'split-one-off', 'unified-max']) {
+    const state = mockState(scenario);
+    const original = framePixels(state);
+    const changed = framePixels({ ...state, roomTempF: 110 });
+    const absent = framePixels({ ...state, roomTempF: null });
+    assert.ok(!original.equals(changed));
+    for (let y = 0; y < 32; y++) {
+      for (let x = 0; x < 64; x++) {
+        if (y <= 6 && x >= 45) {
+          assert.deepEqual(pixel(absent, x, y), bg);
+        } else {
+          assert.deepEqual(pixel(changed, x, y), pixel(original, x, y));
+          assert.deepEqual(pixel(absent, x, y), pixel(original, x, y));
+          if (y <= 6) assert.deepEqual(pixel(original, x, y), pixel(reference, x, y));
+        }
+      }
+    }
+  }
+  assert.deepEqual(pixel(reference, 2, 1), Buffer.from([140,151,160]));
+  assert.deepEqual(pixel(reference, 26, 1), Buffer.from([140,151,160]));
 });
 
 test('all mock PNGs and WebPs decode to the same exact pixels as the native renderer', async () => {
-  for (const scenario of ['unified-cool','unified-heat','split-diff','split-one-off']) {
+  for (const scenario of ['unified-cool','unified-heat','split-diff','split-one-off','unified-max','no-room']) {
     const state = mockState(scenario);
     const raw = framePixels(state);
     const webp = await renderFrame(state);
@@ -437,6 +557,50 @@ test('all mock PNGs and WebPs decode to the same exact pixels as the native rend
 });
 
 const tidbyt = { deviceId: 'bedroom', apiToken: 'display-secret' };
+const roomToken = 'synthetic-room-token-12345678901234567890';
+test('room receiver is opt-in and separate from the Pod fallback', () => {
+  assert.deepEqual(loadConfig({}).room, { token: undefined, port: 8787, usePod: true, maxAgeMs: 1200000 });
+  const env = { ROOM_TOKEN: roomToken, ROOM_PORT: '8800', EIGHTSLEEP_ROOM: 'false', ROOM_MAX_AGE_MS: '60000' };
+  assert.deepEqual(loadConfig(env).room, { token: roomToken, port: 8800, usePod: false, maxAgeMs: 60000 });
+  for (const ROOM_PORT of ['0','-1','8888.1','65536','invalid']) assert.throws(() => loadConfig({ ROOM_PORT }), /ROOM_PORT/);
+  assert.throws(() => loadConfig({ ROOM_TOKEN: 'private' }), e => !e.message.includes('private'));
+  assert.throws(() => loadConfig({ ROOM_MAX_AGE_MS: '0' }), /ROOM_MAX_AGE_MS/);
+  assert.throws(() => loadConfig({ EIGHTSLEEP_ROOM: 'yes' }), /EIGHTSLEEP_ROOM/);
+});
+
+test('loopback room receiver authenticates, bounds input, converts units, and expires old samples', async t => {
+  let time = 0;
+  const receiver = await listenForRoom({ token: roomToken, port: 0, maxAgeMs: 60000, now: () => time });
+  t.after(() => receiver.close());
+  const url = 'http://127.0.0.1:' + receiver.port + '/room';
+  const send = async (body, token = roomToken, type = 'application/json') => {
+    const response = await fetch(url, { method: 'POST', redirect: 'error', duplex: 'half',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': type }, body });
+    assert.equal(await response.text(), '');
+    return response.status;
+  };
+  assert.equal(receiver.temperatureF(), null);
+  assert.equal((await fetch(url)).status, 404);
+  assert.equal(await send('{"temperatureC":20}', roomToken.slice(1) + 'a'), 401);
+  assert.equal(await send('{"temperatureC":20}', ''), 401);
+  assert.equal(await send('{"temperatureC":20}', roomToken, 'text/plain'), 415);
+  assert.equal(await send(' '.repeat(513)), 413);
+  assert.equal(await send(new Blob([' '.repeat(513)]).stream()), 413);
+  assert.equal(await send('{"temperatureC":20}', roomToken, 'application/json; charset=UTF-8'), 204);
+  await receiver.firstUpdate;
+  assert.equal(receiver.temperatureF(), 68);
+  time = 59000;
+  for (const invalid of ['private', 'null', '{}', '{"temperatureF":"70"}', '{"temperatureF":null}',
+    '{"temperatureC":true}', '{"temperatureC":100}', '{"temperatureF":0}', '{"temperatureC":20,"temperatureF":31}']) {
+    assert.equal(await send(invalid), 400);
+  }
+  assert.equal(receiver.temperatureF(), 68);
+  time = 60000;
+  assert.equal(receiver.temperatureF(), null);
+  assert.equal(await send('{"temperatureF":72.6}'), 204);
+  assert.equal(receiver.temperatureF(), 73);
+});
+
 test('config defaults, validated intervals, timezone, IDs and API bases', () => {
   const config = loadConfig({});
   assert.equal(config.source.timeoutMs, 10000);
@@ -553,6 +717,65 @@ test('controller push goes through the Pod, resolver, renderer and publisher', a
   assert.deepEqual(sent, ['POST','DELETE']);
 });
 
+test('HomePod wins until expiry, then room-only changes, delete retry and wake publish in order', async t => {
+  const config = loadConfig({ EIGHTSLEEP_EMAIL: 'private@example.com', EIGHTSLEEP_PASSWORD: 'private',
+    EIGHTSLEEP_TIMEZONE: 'America/Los_Angeles', ROOM_TOKEN: roomToken, ROOM_MAX_AGE_MS: '60000' });
+  let time = midnight;
+  const receiver = await listenForRoom({ ...config.room, port: 0, now: () => time });
+  t.after(() => receiver.close());
+  async function sendRoom(temperatureF) {
+    const response = await fetch('http://127.0.0.1:' + receiver.port + '/room', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + roomToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ temperatureF }),
+    });
+    assert.equal(response.status, 204);
+  }
+  let trendReads = 0;
+  let active = true;
+  config.source.now = () => time;
+  config.source.fetchImpl = async url => {
+    if (url === AUTH) return Response.json({ access_token: 'private', expires_in: 600 });
+    if (url === ME) return Response.json(profile);
+    if (url === DEVICE) return Response.json(device);
+    if (url.startsWith(TEMP)) return Response.json(active ? cool : { currentState: 'off' });
+    assert.equal(url, TRENDS);
+    trendReads++;
+    return Response.json(trendsFixture([new Date(time).toISOString(), 20]));
+  };
+  const controller = createDisplayController(config);
+  const abort = new AbortController();
+  const frames = [];
+  const publish = tidbytClient({ ...tidbyt, deduplicateFrames: true, fetchImpl: async (_, init) => {
+    if (init.method === 'DELETE') {
+      frames.push(null);
+      return new Response(null, { status: frames.length === 4 ? 503 : 404 });
+    }
+    const image = Buffer.from(JSON.parse(init.body).image, 'base64');
+    frames.push(await sharp(image).raw().toBuffer());
+    return new Response(null);
+  } });
+  const updates = [
+    () => sendRoom(71.1), () => sendRoom(71.3), () => sendRoom(72),
+    () => { time += 60000; }, () => { active = false; }, () => sendRoom(71),
+    () => { active = true; },
+  ];
+  const logs = [];
+  await runWatch({ signal: abort.signal, pollMs: 1000, publish,
+    readState: async ({ signal }) => {
+      await updates.shift()();
+      return controller.readState({ signal, receiver });
+    },
+    sleep: () => { if (!updates.length) abort.abort(); },
+    logger: { log: (_, line) => logs.push(line), error: (_, line) => logs.push(line) },
+  });
+  const side = normalizeSide({}, 'left', cool);
+  const expected = roomTempF => framePixels(resolveDisplayState({ left: side, right: side, roomTempF }));
+  assert.equal(trendReads, 1);
+  assert.deepEqual(frames, [expected(71), expected(72), expected(68), null, null, expected(71)]);
+  assert.match(logs.join(' '), /Tidbyt delete returned HTTP 503/);
+  assert.doesNotMatch(logs.join(' '), /private|token|alice|bob|heartRate|presence|stage|sessions/);
+});
+
 test('overlapping controller pushes finish the first update before reading the next state', async () => {
   const config = loadConfig({ EIGHTSLEEP_EMAIL: 'fixture', EIGHTSLEEP_PASSWORD: 'fixture',
     TIDBYT_DEVICE_ID: 'bed', TIDBYT_API_TOKEN: 'fixture' });
@@ -655,6 +878,7 @@ test('preview-mock entrypoint works offline outside the repo and rejects unknown
   assert.deepEqual([meta.format, meta.width, meta.height], ['png', 640, 320]);
   await assert.rejects(run('preview-mock', '../output'), /Choose a mock scenario/);
   await assert.rejects(run('probe'), /EIGHTSLEEP_EMAIL/);
+  await assert.rejects(run('room-check'), /ROOM_TOKEN/);
 });
 
 test('physical activity prevents shared-account standby until both zones are off', () => {
