@@ -31,13 +31,13 @@ The large signed number and the gauge below it show the requested Eight Sleep le
 
 Matching targets share one number. With different or unknown targets, each setting appears on its physical side. **OFF** marks an inactive side. A question mark with no gauge means the requested level is unknown.
 
-The header shows **EIGHT** on the left and the bedroom air temperature in whole °F on the right. Without fresh room data, the upper-right corner stays blank. The settings and gauges keep their positions. A missing room reading never triggers standby.
+The header shows **EIGHT** on the left and the last reported bedroom air temperature in whole °F on the right. The corner stays blank until a valid reading is available. A missing room reading never triggers standby.
 
 ## Bedroom temperature
 
-The default works with just your Eight Sleep login. Set `EIGHTSLEEP_TIMEZONE` to your bedroom’s IANA timezone. While the Pod is active, the bridge looks for recent timestamped `tempRoomC` readings in the signed-in user's session [as used by pyEight](https://github.com/lukas-clarke/eight_sleep/blob/af66cb6c0e45401ced02f067c004ddd02bdd8332/custom_components/eight_sleep/pyEight/user.py#L674-L678). The Pod may have no session during preheating. The bridge never substitutes a nightly average or mattress reading for room air.
+The default works with just your Eight Sleep login. Set `EIGHTSLEEP_TIMEZONE` to your bedroom’s IANA timezone. While the Pod is active, the bridge looks for the latest timestamped `tempRoomC` reading in the signed-in user's sessions [as used by pyEight](https://github.com/lukas-clarke/eight_sleep/blob/af66cb6c0e45401ced02f067c004ddd02bdd8332/custom_components/eight_sleep/pyEight/user.py#L674-L678). It keeps that reading until a newer one arrives, even between sessions or if a refresh fails. During preheating you may see the temperature from the previous night. The bridge never substitutes a nightly average or mattress reading for room air.
 
-This uses an extra read of the user's `/trends` endpoint, normally once every five minutes while needed. The response can include other sleep data. The bridge keeps only the room sample and its time in memory and excludes the response from probes and logs. Set `EIGHTSLEEP_ROOM=false` to skip these requests. Both sources expire after 20 minutes by default (`ROOM_MAX_AGE_MS=1200000`).
+This uses an extra read of the user's `/trends` endpoint, normally once every five minutes while needed. The response can include other sleep data. The bridge keeps only the room sample and its time in memory and excludes the response from probes and logs. After a restart it looks up the latest reading again using sleep dates from yesterday through tomorrow. Set `EIGHTSLEEP_ROOM=false` to skip these requests.
 
 ### Optional HomePod mini via Apple TV and Tailscale
 
@@ -51,7 +51,7 @@ Apple Home reads the [HomePod mini temperature sensor](https://support.apple.com
 6. Let the automation fire on the hub. Check that `room-check` reports the expected °F value and exits. A manual run on an iPhone only tests the phone’s route. If the hub cannot deliver, use the same actions in a personal Shortcut on an iPhone or Mac connected to Tailscale.
 7. Run `npm run watch` for a dry run or `npm start` to publish. With `ROOM_TOKEN` configured, both commands start the receiver and log `First room sensor update received` when the next valid sample arrives. Leave the token blank to disable the listener.
 
-Schedule updates more often than the expiry interval for continuous coverage. A single bedtime trigger covers only the start of the night. Fresh updates take priority on the next poll. After expiry or restart, Eight Sleep supplies the fallback when available. One-shot `preview` and `push` use the Pod source alone because the HomePod sample lives inside the running watch or daemon process.
+HomePod updates take priority for 20 minutes by default (`ROOM_MAX_AGE_MS=1200000`). Schedule updates more often than that for continuous coverage. After expiry or restart, Eight Sleep supplies the fallback when available. One-shot `preview` and `push` use the Pod source alone because the HomePod sample lives inside the running watch or daemon process.
 
 ## Cloud data and privacy
 

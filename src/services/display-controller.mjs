@@ -7,9 +7,8 @@ import { tidbytClient } from './tidbyt.mjs';
 export function createDisplayController(config) {
   const source = createEightSleepClient({ ...config.source, timezone: config.timezone });
   async function readState({ signal, receiver } = {}) {
-    const roomMaxAgeMs = config.room?.usePod && receiver?.temperatureF() == null
-      ? config.room.maxAgeMs : 0;
-    const pod = await source.readState({ signal, roomMaxAgeMs });
+    const includeRoom = config.room?.usePod && receiver?.temperatureF() == null;
+    const pod = await source.readState({ signal, includeRoom });
     return resolveDisplayState({ ...pod, roomTempF: receiver?.temperatureF() ?? pod.roomTempF });
   }
   let pendingPush = Promise.resolve();

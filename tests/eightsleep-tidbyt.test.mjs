@@ -25,7 +25,7 @@ const TEMP = 'https://app-api.8slp.net/v1/users/';
 const TRENDS = 'https://client-api.8slp.net/v1/users/alice-id/trends?tz=America%2FLos_Angeles'
   + '&from=2026-01-30&to=2026-02-01&include-main=false&include-all-sessions=true&model-version=v2';
 const midnight = Date.parse('2026-02-01T07:58:00Z'); // Still Jan 31 in Los Angeles.
-const roomOptions = { roomMaxAgeMs: 20 * 60000 };
+const roomOptions = { includeRoom: true };
 const profile = { user: { userId: 'alice-id', devices: ['old-pod'], currentDevice: { id: 'pod-1', side: 'left' } } };
 const device = { result: { leftUserId: 'alice-id', rightUserId: 'bob-id', leftPresence: false } };
 const cool = { currentState: { type: 'smart', stage: 'bedtime' }, currentLevel: -77, currentDeviceLevel: -63 };
@@ -145,13 +145,17 @@ function trendsFixture(...readings) {
   } }] }, { sleepQualityScore: { tempRoomC: { average: 26 } } }] };
 }
 
-test('room fallback uses only fresh signed-in user samples, respects local dates, and caches no session details', async () => {
+test('room fallback uses the latest signed-in user sample, respects local dates, and exposes no session details', async () => {
   let time = midnight;
-  const { client, calls } = cloud({ [TRENDS]: trendsFixture(
-    ['2026-01-31T23:55:00-08:00', '20.5'], ['2026-02-01T07:40:00Z', 18],
-    ['2026-02-01T07:56:00Z', 'None'], ['2026-02-01T07:56:00Z', false],
-    ['2026-02-01T07:57:00Z', 99], ['2026-02-01T09:00:00Z', 22],
-  ) }, { timezone: 'America/Los_Angeles', now: () => time });
+  const nextDay = TRENDS.replace('2026-01-30&to=2026-02-01', '2026-01-31&to=2026-02-02');
+  const { client, calls } = cloud({
+    [TRENDS]: trendsFixture(
+      ['2026-01-31T23:55:00-08:00', '20.5'], ['2026-02-01T07:40:00Z', 18],
+      ['2026-02-01T07:56:00Z', 'None'], ['2026-02-01T07:56:00Z', false],
+      ['2026-02-01T07:57:00Z', 99], ['2026-02-01T09:00:00Z', 22],
+    ),
+    [nextDay]: { days: [] },
+  }, { timezone: 'America/Los_Angeles', now: () => time });
   const state = await client.readState(roomOptions);
   assert.equal(state.roomTempF, 69);
   assert.equal(calls.at(-1).url, TRENDS);
@@ -162,12 +166,52 @@ test('room fallback uses only fresh signed-in user samples, respects local dates
   assert.equal((await client.readState(roomOptions)).roomTempF, 69);
   assert.equal(calls.filter(c => c.url.includes('/trends')).length, 1);
   time += 16 * 60000;
+  assert.equal((await client.readState(roomOptions)).roomTempF, 69);
+  assert.equal(calls.at(-1).url, nextDay);
+});
+
+test('room air survives preheating, failed refreshes and older data until a newer sample arrives', async () => {
+  let time = midnight - 3600000;
+  let result = trendsFixture(['2026-01-31T07:55:00Z', 22]);
+  const { client, calls } = cloud({ [TRENDS]: () => result },
+    { timezone: 'America/Los_Angeles', now: () => time });
+  const room = async () => (await client.readState(roomOptions)).roomTempF;
+  assert.equal(await room(), 72);
+  for (const response of [trendsFixture(), new Response(null, { status: 503 }),
+    trendsFixture(['2026-01-31T06:55:00Z', 19]), trendsFixture(['2026-02-01T06:55:00Z', null])]) {
+    time += 300000;
+    result = response;
+    assert.equal(await room(), 72);
+  }
+  time += 300000;
+  result = trendsFixture(['2026-02-01T07:20:00Z', 20]);
+  assert.equal(await room(), 68);
+  assert.equal(calls.filter(c => c.url === TRENDS).length, 6);
+});
+
+test('room air stays scoped to the same Pod and sleeper', async () => {
+  let current = profile;
+  let result = trendsFixture(['2026-01-31T16:00:00Z', 22]);
+  const { client } = cloud({
+    [ME]: () => current,
+    [DEVICE.replace('pod-1', 'pod-2')]: device,
+    [TRENDS]: () => result,
+    [TRENDS.replace('alice-id', 'bob-id')]: trendsFixture(),
+  }, { timezone: 'America/Los_Angeles', now: () => midnight });
+  assert.equal((await client.readState(roomOptions)).roomTempF, 72);
+  result = trendsFixture();
+  current = { userId: 'alice-id', currentDevice: { id: 'pod-2' } };
+  assert.equal((await client.readState(roomOptions)).roomTempF, null);
+  current = profile;
+  result = trendsFixture(['2026-01-31T16:00:00Z', 22]);
+  assert.equal((await client.readState(roomOptions)).roomTempF, 72);
+  current = { userId: 'bob-id', currentDevice: { id: 'pod-1' } };
   assert.equal((await client.readState(roomOptions)).roomTempF, null);
 });
 
 test('unusable room data leaves Pod readings intact, and standby and unknown power never request trends', async () => {
   const options = { timezone: 'America/Los_Angeles', now: () => midnight };
-  for (const result of [trendsFixture(), trendsFixture(['2026-01-31T07:55:00Z', 22]),
+  for (const result of [trendsFixture(), trendsFixture(['2026-02-01T08:55:00Z', 22]),
     { days: [{}] }, { days: 123 }, new Response('private', { status: 403 }),
     new Response('private', { headers: { 'content-length': 2 ** 21 } }),
     new Response('private'), () => { throw new Error('private'); }]) {
@@ -450,20 +494,26 @@ test('all signed settings and gauges fit with and without room air, including ±
   assert.throws(() => framePixels({ power: 'standby' }), /standby/);
 });
 
-test('the lit center of every shared setting is within one pixel of the display center', () => {
+test('15-pixel settings are optically centered within one pixel on a shared display and on each side', () => {
+  const off = mockState('split-one-off').right;
   for (let targetStep = -10; targetStep <= 10; targetStep++) {
     const side = { active: true, targetStep, targetRawLevel: targetStep * 10 };
-    const pixels = framePixels(resolveDisplayState({ left: side, right: side }));
-    let count = 0;
-    let sumX = 0;
-    for (let y = 8; y <= 24; y++) {
-      for (let x = 0; x < 64; x++) {
-        if (pixel(pixels, x, y).equals(bg)) continue;
-        sumX += x;
-        count++;
+    for (const [left, right, start, end] of [[side, side, 0, 64], [side, off, 1, 29], [off, side, 35, 63]]) {
+      const pixels = framePixels(resolveDisplayState({ left, right }));
+      let count = 0;
+      let sumX = 0;
+      for (let y = 6; y < 26; y++) {
+        const previous = count;
+        for (let x = start; x < end; x++) {
+          if (pixel(pixels, x, y).equals(bg)) continue;
+          sumX += x;
+          count++;
+        }
+        assert.equal(count > previous, y >= 9 && y <= 23, 'level ' + targetStep + ' at row ' + y);
       }
+      const center = (start + end - 1) / 2;
+      assert.ok(Math.abs(sumX / count - center) <= 1, 'level ' + targetStep + ' at ' + center);
     }
-    assert.ok(Math.abs(sumX / count - 31.5) <= 1, 'level ' + targetStep);
   }
 });
 
@@ -505,16 +555,16 @@ test('split signage, degree symbol and OFF remain complete and unknown levels ha
       pixel(buffer, x + dx, y + dy).equals(bg) ? '.' : '#').join(''));
   }
   const pixels = framePixels(mockState('split-diff'));
-  assert.deepEqual(mask(pixels, 1, 13, 7, 4), ['.......','.......','#######','#######']);
-  assert.deepEqual(mask(pixels, 35, 13, 7, 4), ['..###..','..###..','#######','#######']);
+  assert.deepEqual(mask(pixels, 1, 13, 6, 6), ['......','......','######','######','......','......']);
+  assert.deepEqual(mask(pixels, 35, 13, 6, 6), ['..##..','..##..','######','######','..##..','..##..']);
   assert.deepEqual(mask(pixels, 59, 1, 3, 3), ['.#.','#.#','.#.']);
   const single = mockState('split-one-off');
-  assert.deepEqual(mask(framePixels(single), 41, 14, 17, 1), ['.###..#####.#####']);
+  assert.deepEqual(mask(framePixels(single), 41, 13, 17, 1), ['.###..#####.#####']);
   const unknown = framePixels({ ...single, left: { ...single.left, targetRawLevel: null, targetStep: null } });
   assert.deepEqual(mask(unknown, 5, 27, 21, 1), ['.'.repeat(21)]);
 });
 
-test('EIGHT stays at the top left, room air changes only the top right, and stale air leaves it blank', () => {
+test('EIGHT stays at the top left, room air changes only the top right, and missing air leaves it blank', () => {
   const reference = framePixels(mockState('unified-cool'));
   for (const scenario of ['unified-cool', 'unified-heat', 'split-diff', 'split-one-off', 'unified-max']) {
     const state = mockState(scenario);
@@ -740,7 +790,7 @@ test('HomePod wins until expiry, then room-only changes, delete retry and wake p
     if (url.startsWith(TEMP)) return Response.json(active ? cool : { currentState: 'off' });
     assert.equal(url, TRENDS);
     trendReads++;
-    return Response.json(trendsFixture([new Date(time).toISOString(), 20]));
+    return Response.json(trendsFixture(['2026-01-31T16:00:00Z', 20]));
   };
   const controller = createDisplayController(config);
   const abort = new AbortController();

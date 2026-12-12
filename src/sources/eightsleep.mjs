@@ -1,6 +1,6 @@
 import { cancelBody, readBoundedJson, requestSignal } from '../http.mjs';
 import { sanitizeProbe } from './probe.mjs';
-import { freshRoom, latestRoom } from './room.mjs';
+import { latestRoom } from './room.mjs';
 import { normalizeSide } from './temperature.mjs';
 
 const AUTH = 'https://auth-api.8slp.net/v1/tokens';
@@ -154,31 +154,32 @@ export function createEightSleepClient({
       payload, device, ids, unassigned, temperatures, statuses };
   }
 
-  async function readRoom({ userId, deviceId, ids }, maxAgeMs, signal) {
+  async function readRoom({ userId, deviceId, ids }, signal) {
     // Session trends include unrelated personal data. Query only the signed-in
     // sleeper and retain just the newest room sample, never the response.
     if (!userId || !Object.values(ids).includes(userId)) return null;
     const time = now();
     const previous = roomCache?.userId === userId && roomCache.deviceId === deviceId ? roomCache : null;
-    if (previous && time >= previous.checkedAt && time - previous.checkedAt < Math.min(300000, maxAgeMs)) {
-      return freshRoom(previous.sample, time, maxAgeMs);
+    let sample = previous?.sample;
+    if (sample && sample.time > time) sample = null;
+    if (previous && time >= previous.checkedAt && time - previous.checkedAt < 300000) {
+      return sample?.tempF ?? null;
     }
     // Sleep days can span midnight or carry tomorrow's wake-up date.
     const day = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone }).format(time);
     const date = delta => new Date(Date.parse(day) + delta * 86400000).toISOString().slice(0, 10);
     const params = new URLSearchParams({ tz: timezone, from: date(-1), to: date(1),
       'include-main': 'false', 'include-all-sessions': 'true', 'model-version': 'v2' });
-    let sample = previous?.sample;
     try {
       const trends = await get(CLIENT + '/users/' + segment(userId) + '/trends?' + params, 'room', signal);
-      sample = latestRoom(trends, now());
+      const latest = latestRoom(trends, now());
+      if (latest && (!sample || latest.time > sample.time)) sample = latest;
     } catch {
-      // A missing session, a rejected request or bad room data cannot turn off
-      // either side. A previous sample still expires at its original timestamp.
+      // Keep the last reading between sessions and through failed refreshes.
     }
     if (signal?.aborted) throw new Error('Eight Sleep request aborted');
     roomCache = { userId, deviceId, checkedAt: time, sample };
-    return freshRoom(sample, now(), maxAgeMs);
+    return sample?.tempF ?? null;
   }
 
   return {
@@ -187,7 +188,7 @@ export function createEightSleepClient({
       return { profile: sanitizeProbe(me), device: sanitizeProbe(payload),
         temperatures: sanitizeProbe(temperatures), temperatureHttpStatus: statuses };
     },
-    async readState({ signal, roomMaxAgeMs } = {}) {
+    async readState({ signal, includeRoom = false } = {}) {
       const data = await snapshot({ signal });
       const { device, ids, unassigned, temperatures } = data;
       const shared = ids.left != null && ids.left === ids.right;
@@ -197,8 +198,8 @@ export function createEightSleepClient({
       const state = Object.fromEntries(SIDES.map(side => [
         side, normalizeSide(device, side, temperatures[side], { requirePower: deviceOnly || ids[side] != null || !unassigned[side], shared }),
       ]));
-      if (roomMaxAgeMs && (state.left.active || state.right.active)) {
-        state.roomTempF = await readRoom(data, roomMaxAgeMs, signal);
+      if (includeRoom && (state.left.active || state.right.active)) {
+        state.roomTempF = await readRoom(data, signal);
       }
       return state;
     },
