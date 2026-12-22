@@ -432,16 +432,12 @@ test('resolver distinguishes equal, conflicting, missing and inactive targets', 
   const base = mockState('unified-cool').left;
   const off = { ...base, active: false, mode: 'off' };
   assert.deepEqual(resolveDisplayState({ left: off, right: off }), { power: 'standby' });
-  for (const right of [off, { ...base, targetTempF: 76 }, { ...base, targetStep: -5 }]) {
+  for (const right of [off, { ...base, targetStep: -5 }, { ...base, targetStep: null, targetTempF: 76 }]) {
     assert.equal(resolveDisplayState({ left: base, right }).layout, 'split');
   }
-  for (const changed of [{ currentTempF: 80 }, { targetTempF: null }, { targetStep: null }]) {
+  for (const changed of [{ currentTempF: 80 }, { targetTempF: 76 }, { targetTempF: null }, { targetStep: null }]) {
     assert.equal(resolveDisplayState({ left: base, right: { ...base, ...changed } }).layout, 'unified');
   }
-  // Single-raw-unit jitter with the same rendered step and rounded °F stays unified.
-  const coolA = normalizeSide({}, 'left', { currentState: 'smart', currentLevel: -25, currentDeviceLevel: -25 });
-  const coolB = normalizeSide({}, 'right', { currentState: 'smart', currentLevel: -26, currentDeviceLevel: -26 });
-  assert.equal(resolveDisplayState({ left: coolA, right: coolB }).layout, 'unified');
   // Opposing signs around zero split even when rounded °F and step 0 match.
   const warmZero = normalizeSide({}, 'left', { currentState: 'smart', currentLevel: 1, currentDeviceLevel: 1 });
   const coolZero = normalizeSide({}, 'right', { currentState: 'smart', currentLevel: -1, currentDeviceLevel: -1 });
@@ -450,6 +446,23 @@ test('resolver distinguishes equal, conflicting, missing and inactive targets', 
   assert.equal(resolveDisplayState({ left: warmZero, right: holdZero }).layout, 'split');
   const unknown = { ...base, targetTempF: null, targetStep: null };
   assert.equal(resolveDisplayState({ left: unknown, right: unknown }).layout, 'split');
+});
+
+test('sides share one number exactly when they would show the same step and color', () => {
+  const side = currentLevel => normalizeSide({}, 'left', { currentState: 'smart', currentLevel });
+  // Both show -1 even though the estimates round to 78°F and 79°F.
+  const [low, high] = [side(-14), side(-9)];
+  assert.deepEqual([low.targetStep, high.targetStep], [-1, -1]);
+  assert.notEqual(Math.round(low.targetTempF), Math.round(high.targetTempF));
+  assert.equal(resolveDisplayState({ left: low, right: high }).layout, 'unified');
+  const sides = Array.from({ length: 201 }, (_, i) => side(i - 100));
+  for (const left of sides) {
+    for (const right of sides) {
+      const same = left.targetStep === right.targetStep && left.mode === right.mode;
+      assert.equal(resolveDisplayState({ left, right }).layout, same ? 'unified' : 'split',
+        left.targetRawLevel + ' and ' + right.targetRawLevel);
+    }
+  }
 });
 
 const bg = Buffer.from([0,0,0]);

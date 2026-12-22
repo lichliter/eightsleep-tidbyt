@@ -9,7 +9,7 @@ export function resolveDisplayState({ left, right, roomTempF = null }) {
   const sameSteps = haveSteps && left.targetStep === right.targetStep;
   const differentSign = left.targetRawLevel != null && right.targetRawLevel != null
     && Math.sign(left.targetRawLevel) !== Math.sign(right.targetRawLevel);
-  const unified = left.active && right.active && !differentSign && (haveDegrees || haveSteps)
-    && (!haveDegrees || sameDegrees) && (!haveSteps || sameSteps);
+  // Each displayed step spans several °F, so degrees only decide when a step is missing.
+  const unified = left.active && right.active && !differentSign && (haveSteps ? sameSteps : sameDegrees);
   return { power: 'on', layout: unified ? 'unified' : 'split', left, right, roomTempF };
 }

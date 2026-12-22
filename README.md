@@ -29,7 +29,7 @@ Set `EIGHTSLEEP_EMAIL` and `EIGHTSLEEP_PASSWORD` in `.env`. Quote values contain
 
 The large signed number and the gauge below it show the requested Eight Sleep level, from −10 to +10. The center tick marks zero. Cool settings fill left in blue and warm settings fill right in amber. The display stays steady as the bed warms or cools.
 
-Matching targets share one number. With different or unknown targets, each setting appears on its physical side. **OFF** marks an inactive side. A question mark with no gauge means the requested level is unknown.
+Sides set to the same level share one number, even when their exact temperatures differ slightly. With different or unknown targets, each setting appears on its physical side. **OFF** marks an inactive side. A question mark with no gauge means the requested level is unknown.
 
 The header shows **EIGHT** on the left and the last reported bedroom air temperature in whole °F on the right. The corner stays blank until a valid reading is available. A missing room reading never triggers standby.
 
