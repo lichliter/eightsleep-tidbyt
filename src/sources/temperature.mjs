@@ -1,4 +1,5 @@
 // Calibration breakpoints from pyEight's RAW_TO_FAHRENHEIT_MAP, capped at 110°F.
+// See THIRD_PARTY_NOTICES.md.
 const calibration = [
   [-100,55], [-99,56], [-97,57], [-95,58], [-94,59], [-92,60], [-90,61],
   [-86,62], [-81,63], [-77,64], [-72,65], [-68,66], [-63,67], [-58,68],

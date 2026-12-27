@@ -1,5 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
+// The fields used by the display. Presence and sleep stage stay out of command output and logs.
+export function displaySummary(state) {
+  return JSON.stringify(state, ['power', 'layout', 'roomTempF', 'left', 'right', 'active',
+    'targetRawLevel', 'targetStep']);
+}
+
 export async function runWatch({
   readState, publish, signal, pollMs, logger = console,
   timezone = 'UTC', sleep = delay, now = () => performance.now(),
@@ -14,9 +20,8 @@ export async function runWatch({
     try {
       const state = await readState({ signal });
       if (signal.aborted) break;
-      // Only publish/log changes to the fields used by the display.
-      const key = JSON.stringify(state, ['power', 'layout', 'roomTempF', 'left', 'right', 'active',
-        'targetRawLevel', 'targetStep']);
+      // Only publish/log changes to the displayed fields.
+      const key = displaySummary(state);
       if (key !== previous) {
         publishing = true;
         const sent = await publish?.(state, { signal });

@@ -10,10 +10,10 @@ Use Node.js 22.9 or newer. The host needs internet access to Eight Sleep and acc
 npm ci
 npm test
 npm run preview-mock -- unified-cool
-install -m 600 examples/.env.example .env
+test -e .env || install -m 600 examples/.env.example .env
 ```
 
-Set `EIGHTSLEEP_EMAIL` and `EIGHTSLEEP_PASSWORD` in `.env`. Quote values containing a space or `#`. For publishing, add `TIDBYT_DEVICE_ID` and `TIDBYT_API_TOKEN`. All settings and defaults appear in [examples/.env.example](examples/.env.example).
+The last command keeps an existing `.env`. Set `EIGHTSLEEP_EMAIL` and `EIGHTSLEEP_PASSWORD` in `.env`. Quote values containing a space or `#`. For publishing, add `TIDBYT_DEVICE_ID` and `TIDBYT_API_TOKEN`. All settings and defaults appear in [examples/.env.example](examples/.env.example).
 
 | Command | Behavior |
 | --- | --- |
@@ -46,7 +46,7 @@ Apple Home reads the [HomePod mini temperature sensor](https://support.apple.com
 1. Verify the bedroom sensor in Apple Home. Connect the bridge host and [Apple TV to the same tailnet](https://tailscale.com/docs/install/appletv). In **Home Settings → Home Hubs & Bridges**, [select the Apple TV as the preferred hub](https://support.apple.com/en-az/102557). A different hub taking over may lose the route.
 2. Generate a dedicated token with `openssl rand -hex 32`. Put it in the ignored `.env` as `ROOM_TOKEN`. Keep the Eight Sleep and Tidbyt credentials out of Home. Run `npm run room-check` to listen on `127.0.0.1:8787` without logging into either service. Skip this command if the configured daemon is already running.
 3. Check `tailscale serve status` for existing routes. With HTTPS certificates enabled, run `tailscale serve --bg --https=8443 http://127.0.0.1:8787` on an unused port. For a tailnet without certificates, use `tailscale serve --bg --http=8787 http://127.0.0.1:8787` and send only over the [encrypted Tailscale connection](https://tailscale.com/docs/how-to/set-up-https-certificates). Append `/room` to the [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) URL and keep it private. Never use a public address or Funnel.
-4. In Apple Home, create a time-based automation a few minutes ahead and choose [Convert to Shortcut](https://support.apple.com/en-ca/guide/shortcuts/apd2a290f633/ios). Add **Get the state of Home**, select the bedroom HomePod’s temperature sensor and read **Current Temperature**. Skip the request if the reading is missing.
+4. In Apple Home, create a time-based automation a few minutes ahead and choose [Convert to Shortcut](https://support.apple.com/guide/shortcuts/create-a-new-home-automation-apd2a290f633/9.0/ios/26). Add **Get the state of Home**, select the bedroom HomePod’s temperature sensor and read **Current Temperature**. Skip the request if the reading is missing.
 5. Add [Get Contents of URL](https://support.apple.com/en-euro/guide/shortcuts/apd58d46713f/ios) with your private Serve URL, method **POST**, and the header `Authorization: Bearer <ROOM_TOKEN>`. Set the request body to **JSON**. Add a single **Number** field using the sensor variable. Match the field to its units, for example `{"temperatureF":68}` or `{"temperatureC":20}`. Send each sample immediately. Freshness starts at receipt.
 6. Let the automation fire on the hub. Check that `room-check` reports the expected °F value and exits. A manual run on an iPhone only tests the phone’s route. If the hub cannot deliver, use the same actions in a personal Shortcut on an iPhone or Mac connected to Tailscale.
 7. Run `npm run watch` for a dry run or `npm start` to publish. With `ROOM_TOKEN` configured, both commands start the receiver and log `First room sensor update received` when the next valid sample arrives. Leave the token blank to disable the listener.
@@ -61,7 +61,7 @@ The client signs in with the OAuth password grant, holds the bearer token in mem
 - Each distinct assigned user gets one read of `app-api.8slp.net/v1/users/{id}/temperature` per poll. `currentLevel` is the user’s target and `currentDeviceLevel` is the current level. In solo mode, both sides can share the same user ID. Each side then prefers its physical readings, including Kelvin activity, current level and target level. A state such as `smart:final` indicates an active schedule in its final stage. An inaccessible partner endpoint (403 or 404) falls back to device telemetry.
 - The adapter prefers explicit °F or °C. When only levels exist it interpolates the pyEight calibration table within 55–110°F. For example, raw −77 maps to 64°F and −40 to 72°F. Temperatures inferred from levels are estimates. [Eight Sleep’s temperature scale](https://help.eightsleep.com/en_us/can-i-see-what-the-temperature-is-in-degrees-in-my-app-B1cCYLCpT)
 - Polls run every 60 seconds by default. Each request has a 10-second deadline. `POLL_MS` and `TIMEOUT_MS` override those values. `EIGHTSLEEP_TIMEZONE` sets the IANA timezone for daemon and watch timestamps (default UTC).
-- Probe shows recognized response branches and thermal telemetry, including known schedule stages and Kelvin activity. It masks private values, opaque map keys and unfamiliar fields. Probe output can include presence and sleep-stage telemetry. Watch and daemon logs omit these fields. Errors report the operation and HTTP status without echoing upstream bodies, URLs or credentials.
+- Probe shows recognized response branches and thermal telemetry, including known schedule stages and Kelvin activity. It masks private values, opaque map keys and unfamiliar fields. Probe output can include presence and sleep-stage telemetry. Push output and watch and daemon logs omit these fields. Errors report the operation and HTTP status without echoing upstream bodies, URLs or credentials.
 - A failed read or an unknown side power state leaves the last installation in place. An explicitly unassigned side can be shown as off. Successful standby deletion accepts HTTP 404. Explicit pushes always send an update. The daemon deduplicates rendered pixels and retries after uncertain delivery.
 - The default installation ID is `eightsleep` with background publishing enabled. Give this daemon its own installation ID because standby deletes that installation. The push and delete endpoints are documented in the [Tidbyt API reference](https://api.tidbyt.com/swagger.json). A custom `TIDBYT_API_BASE` can point to a trusted Tronbyt endpoint. HTTPS is supported anywhere. Plain HTTP accepts private, loopback or link-local IPs, shared-address-space IPs, localhost and .local names. Use it only on a trusted network because it carries the display token in cleartext.
 
@@ -78,3 +78,7 @@ journalctl -u eightsleep-tidbyt -f
 ```
 
 The unit uses a read-only system filesystem, private temporary storage, a restricted device namespace and an empty capability set. SIGTERM and SIGINT cancel active requests and wake the polling timer.
+
+## License
+
+[MIT](LICENSE). The temperature calibration table and public application defaults come from pyEight. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

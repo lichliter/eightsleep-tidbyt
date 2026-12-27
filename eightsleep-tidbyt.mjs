@@ -4,6 +4,7 @@ import { loadConfig } from './src/config.mjs';
 import { mockState } from './src/display/mocks.mjs';
 import { renderFrame, renderPreviewPng } from './src/display/frame.mjs';
 import { createDisplayController } from './src/services/display-controller.mjs';
+import { displaySummary } from './src/services/polling.mjs';
 import { listenForRoom } from './src/sources/room-receiver.mjs';
 
 async function checkRoom(room, signal) {
@@ -57,7 +58,7 @@ async function main([command, ...args]) {
         break;
       }
       case 'push':
-        console.log(JSON.stringify(await controller.push(options)));
+        console.log(displaySummary(await controller.push(options)));
         break;
       default:
         await controller.watch({ ...options, publishToTidbyt: command === 'start' });

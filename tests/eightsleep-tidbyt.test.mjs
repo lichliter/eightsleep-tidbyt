@@ -931,6 +931,29 @@ test('abort interrupts an in-flight source read and polling sleep', async () => 
     logger: { log() { setImmediate(() => idle.abort()); } } });
 });
 
+test('push entrypoint prints only the displayed fields', async () => {
+  const temperature = { currentLevel: 25, presence: true, currentState: { stage: 'deep' } };
+  const responses = {
+    [AUTH]: { userId: 'alice-id', access_token: 'private-token', expires_in: 3600 }, [ME]: profile,
+    [DEVICE]: { result: { leftUserId: 'alice-id', rightUserId: 'alice-id', leftNowHeating: true,
+      rightNowHeating: true, leftHeatingDuration: 1111, leftTargetHeatingLevel: 25, rightTargetHeatingLevel: 25 } },
+    [TEMP + 'alice-id/temperature']: temperature,
+    'https://api.tidbyt.com/v0/devices/display/push': {},
+  };
+  const preload = `const responses = ${JSON.stringify(responses)};
+    globalThis.fetch = async url => {
+      if (!responses[url]) throw new Error('Unexpected request');
+      return Response.json(responses[url]);
+    };`;
+  const cli = fileURLToPath(new URL('../eightsleep-tidbyt.mjs', import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath,
+    ['--import', 'data:text/javascript,' + encodeURIComponent(preload), cli, 'push'],
+    { env: { EIGHTSLEEP_EMAIL: 'test@example.com', EIGHTSLEEP_PASSWORD: 'private', EIGHTSLEEP_ROOM: 'false',
+      TIDBYT_DEVICE_ID: 'display', TIDBYT_API_TOKEN: 'private' } });
+  const side = { active: true, targetRawLevel: 25, targetStep: 3 };
+  assert.deepEqual(JSON.parse(stdout), { power: 'on', layout: 'unified', roomTempF: null, left: side, right: side });
+});
+
 test('preview-mock entrypoint works offline outside the repo and rejects unknown scenario paths', async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), 'eight-preview-'));
   t.after(() => rm(cwd, { force: true, recursive: true }));
